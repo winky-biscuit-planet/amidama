@@ -1,21 +1,55 @@
 import {seed,toggle,route,winner,rows,cols,rotateBoard,reverseOwners,mirrorColumn} from './logic.mjs?v6';
-import {chooseMove,chooseInlet,key,levels} from './cpu.mjs?v7';
+import {chooseMove,chooseInlet,key,levels} from './cpu.mjs?v8';
 import {setAudio,oneShot,rolling,adjust,stop,stopAll} from './sound.mjs';
-const $=s=>document.querySelector(s), colors=['','#a12a41','#2c54a7'], names=['','赤','青'];
+const $=s=>document.querySelector(s), colors=['','#a12a41','#2c54a7','#7a745f'], names=['','赤','青'];
+const DRAW=3;
 const normalX=[70,175,279,383,487], normalY=[203,247,291,335,379,423];
 let X,Y,top,bottom;
 const startNode=$('#holes'),rungNode=$('#rungs'),traces=$('#traces'),ballLayer=$('#balls'),status=$('#status'),badge=$('#badge'),boardEl=$('#board'),flipButton=$('#flip');
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 let first,starts,board,owns,turn,completed,busy,flipped,stock,run=0,muted=true;
-let flipEffect, cpuTimer, mode='local', human=1, difficulty='normal', recent=new Map();
+let cpuTimer, mode='local', human=1, difficulty='normal', recent=new Map();
 X=normalX;Y=normalY;top=156;bottom=538;
 const pos=(el,x,y)=>{el.style.left=x/5.6+'%';el.style.top=y/6.5+'%';return el};
 const make=(tag,cl,parent)=>{const e=document.createElement(tag);e.className=cl;parent.append(e);return e};
 function contact(name,rate,pan=0){if(!muted)oneShot(name,rate,pan)}
 const holes=X.map((x,c)=>{const e=pos(make('button','hole',startNode),x,top);e.type='button';e.setAttribute('aria-label','上の穴 '+(c+1));e.onclick=()=>pick(c);return e});
 const rungButtons=Y.map((y,r)=>Array.from({length:cols-1},(_,c)=>{const e=pos(make('button','rung',rungNode),(X[c]+X[c+1])/2,y);e.type='button';e.onclick=()=>move(r,c);return e}));
-const pieces=[null,...['red','blue'].map((c)=>{const e=make('img','piece',ballLayer);e.src=c+'.webp';e.alt='';return e})];
-const wells=X.map(x=>{const e=pos(make('img','well',$('#wells')),x,bottom);e.alt='';return e});
+// One model for the complete frame. Canvas layers are never detached, hidden,
+// or moved individually during a drop or rotation.
+const traceContext=traces.getContext('2d'), ballContext=ballLayer.getContext('2d');
+const sprites=[null,...['red','blue'].map(c=>{const image=new Image();image.src=c+'.webp';return image})];
+let lastScene={settled:[],moving:[],paths:[]};
+function drawScene(scene=lastScene){
+ lastScene=scene;
+ for(const [canvas,ctx] of [[traces,traceContext],[ballLayer,ballContext]]){
+  // Use a fixed 2x logical resolution so the layer remains stable through rotation.
+  ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);
+  ctx.setTransform(canvas.width/560,0,0,canvas.height/650,0,0);
+ }
+ traceContext.globalAlpha=.64;traceContext.lineWidth=5;
+ traceContext.lineCap='round';traceContext.lineJoin='round';
+ for(const {color,points} of scene.paths){
+  if(points.length<2)continue;
+  traceContext.beginPath();traceContext.moveTo(...points[0]);
+  for(const xy of points.slice(1))traceContext.lineTo(...xy);
+  traceContext.strokeStyle=colors[color];traceContext.stroke();
+ }
+ function ball({color,x,y,opacity=1}){
+  const img=sprites[color];if(!img)return;
+  // Fallback is only visible until the local sprite has decoded.
+  ballContext.save();ballContext.globalAlpha=opacity;ballContext.shadowColor='#33200b80';ballContext.shadowOffsetX=1;
+  ballContext.shadowOffsetY=3;ballContext.shadowBlur=2;
+  if(img.complete&&img.naturalWidth)ballContext.drawImage(img,x-23.1,y-23.1,46.2,46.2);
+  else{ballContext.fillStyle=colors[color];ballContext.beginPath();ballContext.arc(x,y,22,0,Math.PI*2);ballContext.fill()}
+  ballContext.restore();
+ }
+ scene.settled.forEach(ball);(scene.ghosts||[]).forEach(ball);scene.moving.forEach(ball);
+}
+sprites.slice(1).forEach(img=>img.addEventListener('load',()=>drawScene()));
+const settledBalls=()=>owns.flatMap((color,i)=>color?[{color,x:X[i],y:bottom}]:[]);
+const startBalls=()=>starts.flatMap((start,i)=>start==null?[]:[{color:i+1,x:X[start],y:top}]);
+function paintIdle(){drawScene({settled:settledBalls(),moving:completed?[]:startBalls(),paths:[]})}
 function captions(t){status.textContent=t}
 function orient(){
  X=flipped?[...normalX].reverse().map(x=>560-x):normalX;
@@ -23,7 +57,6 @@ function orient(){
  top=flipped?112:156;bottom=flipped?494:538;
  boardEl.toggleAttribute('data-reversed',flipped);
  holes.forEach((e,i)=>pos(e,X[i],top));
- wells.forEach((e,i)=>pos(e,X[i],bottom));
  rungButtons.forEach((row,r)=>row.forEach((e,c)=>pos(e,(X[c]+X[c+1])/2,Y[r])));
 }
 const selected=()=>starts.filter(Number.isInteger).length;
@@ -43,17 +76,11 @@ function queueCPU(){
  },selected()<2?390:520);
 }
 function canFlip(){return !busy&&!completed&&selected()===2&&stock[turn]}
-function paint(flip=-1){
+function paint(){
  [1,2].forEach((c,i)=>{
   $(['#red-score','#blue-score'][i]).textContent=owns.filter(x=>x===c).length;
-  const posIndex=starts[i];pieces[c].hidden=posIndex==null; if(posIndex!=null&&!busy)pos(pieces[c],X[posIndex],top);
  });
- owns.forEach((c,i)=>{
-  const settled=wells[i];
-  settled.hidden=!c;
-  if(c&&settled.dataset.color!==String(c)){settled.src=pieces[c].src;settled.dataset.color=String(c)}
-  if(i===flip){settled.classList.remove('settle');void settled.offsetWidth;settled.classList.add('settle')}
- });
+ if(!busy)paintIdle();
  $('#starter').hidden=Boolean(first);
  const active=!busy&&first&&!completed?(selected()<2?choosing():turn):0;
  boardEl.style.setProperty('--active-paint',colors[active]||'#fcf0d7');
@@ -70,12 +97,11 @@ function paint(flip=-1){
  flipButton.setAttribute('aria-label',(!first||stock[turn])?'盤を反転':'反転済み');
  flipButton.toggleAttribute('data-used',Boolean(first&&!stock[turn]));
  flipButton.title=(!first||stock[turn])?'棒を動かす代わりに板を返す':'この色は反転を使いました';
- badge.hidden=!completed;if(completed)badge.style.setProperty('--paint',colors[completed]);
+ badge.hidden=!completed;badge.toggleAttribute('data-draw',completed===DRAW);if(completed)badge.style.setProperty('--paint',colors[completed]);
 }
 function reset(nextFirst=0){
- ++run;clearTimeout(cpuTimer);recent=new Map();stopAll();flipEffect?.cancel();flipEffect=null;busy=false;starts=[null,null];board=seed();owns=Array(cols).fill(0);first=0;turn=0;completed=0;
- flipped=false;stock=[false,true,true];orient();ballLayer.querySelectorAll('.carry').forEach(e=>e.remove());
- traces.replaceChildren();paint();captions('先攻を選ぶ');
+ ++run;clearTimeout(cpuTimer);recent=new Map();stopAll();boardEl.style.transform='';busy=false;starts=[null,null];board=seed();owns=Array(cols).fill(0);first=0;turn=0;completed=0;
+ flipped=false;stock=[false,true,true];orient();paint();captions('先攻を選ぶ');
  if(nextFirst)setFirst(nextFirst);
 }
 function setFirst(c){
@@ -99,127 +125,159 @@ function trajectory(start){
  return {end,points,seg,time:seg.reduce((a,s)=>a+s.ms,0)};
 }
 const ease=t=>t*t*(3-2*t);
-function trace(plan,u,c,path,dot=pieces[c]){
+function motionAt(plan,u){
  const p=[plan.points[0]];
- let t=u;
- for(const s of plan.seg){const v=Math.min(1,t/s.ms),q=s.side?ease(v):v*(.61+.39*v);
-  p.push([s.px+(s.x-s.px)*q,s.py+(s.y-s.py)*q]); if(v<1)break;t-=s.ms;}
- path.setAttribute('d','M'+p.map(a=>a.join(',')).join(' L'));
- pos(dot,...p[p.length-1]);
- const at=plan.seg[Math.min(p.length-2,plan.seg.length-1)];
- return {side:at?.side??false, x:p.at(-1)[0], v:at?.side ? .50 : .59+.41*Math.min(1,t/(at?.ms||1))};
+ let t=Math.max(0,u);
+ for(const s of plan.seg){
+  const v=Math.min(1,t/s.ms),q=s.side?ease(v):v*(.61+.39*v);
+  p.push([s.px+(s.x-s.px)*q,s.py+(s.y-s.py)*q]);if(v<1)break;t-=s.ms;
+ }
+ const [x,y]=p.at(-1),at=plan.seg[Math.min(p.length-2,plan.seg.length-1)];
+ return {points:p,side:at?.side??false,x,y,v:at?.side ? .50 : .59+.41*Math.min(1,t/(at?.ms||1))};
 }
-async function flip(automated=false){
+// A single render pass per animation frame; only the animation model determines
+// whether each ball is moving or settled. No score repaint can revive a landed ball.
+function flip(automated=false){
  if(!canFlip()||(cpuAct()&&!automated))return;
- const tick=++run, old=[...owns];busy=true;stock[turn]=false;
- traces.replaceChildren();paint();pieces.slice(1).forEach(e=>e.hidden=true);
- captions('');
- contact('wood',.76);
- const angle=flipped?-1:1;
- if(!reduced.matches&&boardEl.animate){
-  flipEffect=boardEl.animate([
-   {transform:'rotate(0deg) scale(1)'},
-   {transform:'rotate('+angle*45+'deg) scale(.67)',offset:.25},
-   {transform:'rotate('+angle*90+'deg) scale(.81)',offset:.5},
-   {transform:'rotate('+angle*135+'deg) scale(.67)',offset:.75},
-   {transform:'rotate('+angle*180+'deg) scale(1)'}
-  ],{duration:650,easing:'cubic-bezier(.42,.11,.28,1)',fill:'forwards'});
-  await flipEffect.finished.catch(()=>{});
- }
- if(run!==tick)return;
- flipped=!flipped;board=rotateBoard(board);starts=starts.map(mirrorColumn);orient();
- paint();
- wells.forEach(e=>e.hidden=true);pieces.slice(1).forEach(e=>e.hidden=true);
- const rotating=[...old].reverse();
- const migrating=rotating.flatMap((color,i)=>{
-  if(!color)return [];
-  const dot=pos(make('img','piece carry',ballLayer),X[i],top);
-  dot.src=pieces[color].src;dot.alt='';
-  const path=document.createElementNS('http://www.w3.org/2000/svg','path');
-  path.setAttribute('stroke',colors[color]);traces.append(path);
-  return [{color,dot,path,plan:trajectory(i),done:false,voice:null}];
- });
- flipEffect?.cancel();flipEffect=null;
- const when=performance.now(), next=reverseOwners(board,rotating);
- const finish=()=>{
-  migrating.forEach(m=>{stop(m.voice);m.dot.remove()});
-  owns=next;
-  paint();
-  roll(false);
- };
- function frame(now){
+ const tick=++run,old=[...owns];busy=true;stock[turn]=false;
+ paint();captions('');contact('wood',.76);
+ drawScene({settled:settledBalls(),moving:[],paths:[]});
+ const angle=flipped?-1:1,begin=performance.now();
+ function beginMigration(){
   if(run!==tick)return;
-  let done=true;
-  migrating.forEach((m,i)=>{
-   const p=m.plan, t=reduced.matches?p.time:Math.max(0,now-when-i*82);
-   if(!m.done){
-    const motion=trace(p,Math.min(t,p.time),m.color,m.path,m.dot);
-    if(!muted&&i<2&&t>0&&t<p.time&&!reduced.matches){
-      m.voice??=rolling();if(m.voice)adjust(m.voice,.22*Math.min(1,t/110,(p.time-t)/96)*motion.v,.84+.24*motion.v,(motion.x-280)/380);
-    }
-    if(t>=p.time){
-      m.done=true;stop(m.voice);m.voice=null;
-      contact('well',.85+i*.077,(X[p.end]-280)/355);
-    }
+  flipped=!flipped;board=rotateBoard(board);starts=starts.map(mirrorColumn);orient();
+  // Keep the visible rungs synchronized before drawing the migration frame.
+  paint();boardEl.style.transform='';
+  const rotating=[...old].reverse(),next=reverseOwners(board,rotating);
+  const migrating=rotating.flatMap((color,i)=>color?[{color,plan:trajectory(i),done:false,voice:null}]:[]);
+  const when=performance.now(),markers=startBalls().map(b=>({...b,opacity:.26}));
+  function materialize(paths){
+   // The launcher positions stay visibly marked as the migrated territory settles.
+   // Turn those same marks into solid balls before the normal roll begins.
+   if(reduced.matches){roll(false);return}
+   const from=performance.now();
+   function reveal(now){
+    if(run!==tick)return;
+    const q=Math.min(1,(now-from)/220),opacity=.26+.74*ease(q);
+    drawScene({settled:settledBalls(),moving:[],paths,ghosts:markers.map(b=>({...b,opacity}))});
+    if(q===1)roll(false);else requestAnimationFrame(reveal);
    }
-   if(!reduced.matches&&t<p.time+280)done=false;
-  });
-  if(done)finish();else requestAnimationFrame(frame);
+   reveal(from);
+  }
+  function frame(now){
+   if(run!==tick)return;
+   let done=true;
+   const moving=[],paths=[];
+   migrating.forEach((m,i)=>{
+    const p=m.plan,t=reduced.matches?p.time:Math.max(0,now-when-i*82);
+    const motion=motionAt(p,Math.min(t,p.time));
+    moving.push({color:m.color,x:motion.x,y:motion.y});paths.push({color:m.color,points:motion.points});
+    if(!m.done){
+     if(!muted&&i<2&&t>0&&t<p.time&&!reduced.matches){
+      m.voice??=rolling();if(m.voice)adjust(m.voice,.22*Math.min(1,t/110,(p.time-t)/96)*motion.v,.84+.24*motion.v,(motion.x-280)/380);
+     }
+     if(t>=p.time){m.done=true;stop(m.voice);m.voice=null;contact('well',.85+i*.077,(X[p.end]-280)/355)}
+    }
+    if(!reduced.matches&&t<p.time+280)done=false;
+   });
+   drawScene({settled:[],moving,paths,ghosts:markers});
+   if(done){
+    migrating.forEach(m=>stop(m.voice));owns=next;paint();materialize(paths);
+   }else requestAnimationFrame(frame);
+  }
+  // Establish the mirrored starting scene in the same frame that resets transform.
+  frame(when);
  }
- requestAnimationFrame(frame);
+ if(reduced.matches){beginMigration();return}
+ function rotate(now){
+  if(run!==tick)return;
+  const t=Math.min(1,(now-begin)/500),q=ease(t);
+  if(t===1){beginMigration();return}
+  // A rigid half-turn. Never scale, squeeze, or bounce the board.
+  boardEl.style.transform='rotate('+angle*180*q+'deg)';
+  requestAnimationFrame(rotate);
+ }
+ requestAnimationFrame(rotate);
 }
 function roll(initial){
- busy=true;starts.forEach((start,i)=>pos(pieces[i+1],X[start],top)); paint();captions('');traces.replaceChildren();
- const tick=++run, plans=starts.map(trajectory), when=performance.now(), hitDone=[false,false],voices=[null,null],paths=plans.map((_,i)=>{
-  const path=document.createElementNS('http://www.w3.org/2000/svg','path');
-  path.setAttribute('stroke',colors[i+1]);traces.append(path);return path;
- });
+ busy=true;paint();captions('');
+ const tick=++run,plans=starts.map(trajectory),when=performance.now(),hitDone=[false,false],voices=[null,null];
  function frame(now){
   if(run!==tick)return;
   let done=true;
+  const moving=[],paths=[];
   plans.forEach((p,i)=>{
-   const c=i+1,delay=reduced.matches?0:130*i, t=reduced.matches?p.time:Math.max(0,now-when-delay);
-   const motion=trace(p,Math.min(t,p.time),c,paths[i]);
+   const c=i+1,delay=reduced.matches?0:130*i,t=reduced.matches?p.time:Math.max(0,now-when-delay);
+   const motion=motionAt(p,Math.min(t,p.time));
+   paths.push({color:c,points:motion.points});
    if(!reduced.matches&&!muted&&t>0&&t<p.time){
     voices[i]??=rolling();
     if(voices[i])adjust(voices[i],.33*Math.min(1,t/140,(p.time-t)/105)*motion.v,.84+.24*motion.v,(motion.x-280)/380);
-   }else if(voices[i]){stop(voices[i]);voices[i]=null;}
-   if(t>=p.time&&!hitDone[i]){hitDone[i]=true;let changed=owns[p.end]!==c;owns[p.end]=c;pieces[c].hidden=true;paint(changed?p.end:-1);pieces[c].hidden=true;if(hitDone[0])pieces[1].hidden=true;if(hitDone[1])pieces[2].hidden=true;contact('well',.93+i*.12,(X[p.end]-280)/355);}
+   }else if(voices[i]){stop(voices[i]);voices[i]=null}
+   if(t>=p.time&&!hitDone[i]){
+    hitDone[i]=true;owns[p.end]=c;paint();contact('well',.93+i*.12,(X[p.end]-280)/355);
+   }
+   if(!hitDone[i])moving.push({color:c,x:motion.x,y:motion.y});
    if(t<p.time+245&&!reduced.matches)done=false;
   });
+  drawScene({settled:settledBalls(),moving,paths});
   if(!done){requestAnimationFrame(frame);return}
-  completed=winner(owns);if(!initial)turn=3-turn;busy=false;paint();
-  if(completed){recordWin();captions(names[completed]+'の勝ち');pieces.slice(1).forEach(e=>e.hidden=true);}
-  else {const k=key(position());recent.set(k,(recent.get(k)||0)+1);captions(names[turn]+'の番');queueCPU();}
+  voices.forEach(stop);
+  completed=winner(owns);if(!initial)turn=3-turn;
+  // Count only resolved game positions. The turn, both inlet coordinates,
+  // owners, every rung and remaining flips must all match.
+  if(!completed){const k=key(position()),count=(recent.get(k)||0)+1;recent.set(k,count);if(count>=3)completed=DRAW}
+  busy=false;paint();
+  // Keep the latest route until the next move, just as in the original game.
+  drawScene({settled:settledBalls(),moving:completed?[]:startBalls(),paths});
+  if(completed){recordResult();captions(completed===DRAW?'引き分け':names[completed]+'の勝ち')}
+  else {captions(names[turn]+'の番');queueCPU()}
  }
- requestAnimationFrame(frame);
+ frame(when);
 }
-const storeKey='amidama.series.v1';
+// Migrate existing records without deleting or overwriting the legacy data.
+const storeKey='amidama.series.v2', legacyStoreKey='amidama.series.v1';
 const menu=$('#menu-panel');
 const wins=$('#history-list');
 let series=[];
+function normalizeRecord(m){
+ if(!m||![1,2].includes(m.first)||!Number.isInteger(m.red)||m.red<0||m.red>5)return null;
+ const blue=m.blue??(5-m.red),result=m.result??(m.red>=3?1:2);
+ if(!Number.isInteger(blue)||blue<0||blue>5||m.red+blue>5||![1,2,DRAW].includes(result))return null;
+ if(result!==DRAW&&(m.red+blue!==5||result!==(m.red>=3?1:2)))return null;
+ return {red:m.red,blue,result,first:m.first,cpu:m.cpu===1||m.cpu===2?m.cpu:0};
+}
 try{
- const saved=JSON.parse(localStorage.getItem(storeKey)||'[]');
- if(Array.isArray(saved))series=saved.filter(m=>m&&[1,2].includes(m.first)&&Number.isInteger(m.red)&&m.red>=0&&m.red<=5);
+ const current=localStorage.getItem(storeKey),legacy=current===null?localStorage.getItem(legacyStoreKey):null;
+ const saved=JSON.parse(current??legacy??'[]');
+ if(Array.isArray(saved))series=saved.map(normalizeRecord).filter(Boolean);
+ if(current===null&&legacy!==null)saveSeries();
 }catch{}
 function saveSeries(){try{localStorage.setItem(storeKey,JSON.stringify(series))}catch{}}
 function renderSeries(){
- const red=series.filter(m=>m.red>=3).length;
+ const red=series.filter(m=>m.result===1).length;
+ const blue=series.filter(m=>m.result===2).length;
+ const draws=series.filter(m=>m.result===DRAW).length;
  $('#red-wins').textContent=red;
- $('#blue-wins').textContent=series.length-red;
- $('#series-score').setAttribute('aria-label','赤 '+red+'勝、青 '+(series.length-red)+'勝');
+ $('#blue-wins').textContent=blue;
+ $('#draw-wins').textContent=draws;$('#draw-summary').hidden=!draws;
+ $('#series-score').setAttribute('aria-label','赤 '+red+'勝 青 '+blue+'勝');
+ $('#draw-summary').setAttribute('aria-label','引き分け '+draws+'回');
  const fragment=document.createDocumentFragment();
  series.forEach((m,i)=>{
   const e=make('li','result-row',fragment);
   const meta=make('span','match-meta',e);
   const no=make('span','match-no',meta);no.textContent=String(i+1).padStart(2,'0');
   if(m.cpu===1||m.cpu===2)make('small','history-cpu',meta).textContent='CPU';
-  const result=make('span','match-score',e);result.textContent=m.red+' - '+(5-m.red);
-  const chip=make('i',m.red>=3?'red':'blue',e);chip.setAttribute('aria-label',m.red>=3?'赤の勝ち':'青の勝ち');
+  const result=make('span','match-score',e);result.textContent=m.red+' - '+m.blue;
+  const chip=make('i',m.result===DRAW?'draw':m.result===1?'red':'blue',e);
+  chip.setAttribute('aria-label',m.result===DRAW?'引き分け':names[m.result]+'の勝ち');
  });
  wins.replaceChildren(fragment);
 }
-function recordWin(){series.push({red:owns.filter(c=>c===1).length,first,cpu:cpuColor()});saveSeries();renderSeries()}
+function recordResult(){
+ series.push({red:owns.filter(c=>c===1).length,blue:owns.filter(c=>c===2).length,result:completed,first,cpu:cpuColor()});saveSeries();renderSeries();
+}
 $('#sound').onclick=e=>{
  muted=!muted;e.currentTarget.setAttribute('aria-pressed',!muted);
  const label=muted?'音をオン':'音をオフ';

@@ -15,25 +15,29 @@ export function simulate(s,m){
  return {board:b,owns:score(b,a,o),starts:a,stock,turn:3-s.turn};
 }
 export function decide(s,repeat=new Map(),random=Math.random,depth=3){
- const cpu=s.turn,other=3-cpu, memo=new Map();
- function val(p,d,a,b){
+ const cpu=s.turn,other=3-cpu;
+ function val(p,d,a,b,path=new Map()){
   const w=winner(p.owns);if(w)return w===cpu?1000+d:-1000-d;
+  const k=key(p),visits=(path.get(k)||0)+1;
+  // Repeated positions end in a neutral result in the real game too.
+  if((repeat.get(k)||0)+visits>=3)return 0;
   const leading=p.owns.filter(x=>x===cpu).length-p.owns.filter(x=>x===other).length;
   if(!d)return leading*15+(Number(p.stock[cpu])-Number(p.stock[other]))*1.4;
-  const k=d+'|'+key(p);if(memo.has(k))return memo.get(k);
-  let best=p.turn===cpu?-Infinity:Infinity,exhausted=true;
+  path.set(k,visits);
+  let best=p.turn===cpu?-Infinity:Infinity;
   for(const m of options(p)){
-   const v=val(simulate(p,m),d-1,a,b);
+   const v=val(simulate(p,m),d-1,a,b,path);
    if(p.turn===cpu){best=Math.max(best,v);a=Math.max(a,best)}else{best=Math.min(best,v);b=Math.min(b,best)}
-   if(b<=a){exhausted=false;break}
+   if(b<=a)break
   }
-  if(exhausted)memo.set(k,best);
+  if(visits===1)path.delete(k);else path.set(k,visits-1);
   return best;
  }
  let best=-Infinity,choices=[],flipChoice=null;
  for(const m of options(s)){
   const n=simulate(s,m),seen=repeat.get(key(n))||0;
-  let v=val(n,depth-1,-Infinity,Infinity)-Math.min(seen,8)*7;
+  const draw=seen>=2&&!winner(n.owns);
+  let v=draw?0:val(n,depth-1,-Infinity,Infinity)-Math.min(seen,8)*7;
   if(m.flip){
    const gain=n.owns.filter(x=>x===cpu).length-s.owns.filter(x=>x===cpu).length;
    flipChoice={m,v, gain, seen};
